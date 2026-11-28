@@ -1,0 +1,16 @@
+{
+	"name": "adf-filebridge-dev",
+	"properties": {
+		"trustModeClaimForMi": {
+			"value": "Disabled",
+			"editable": true,
+			"isExplicitlySet": false
+		}
+	},
+	"location": "southeastasia",
+	"identity": {
+		"type": "SystemAssigned",
+		"principalId": "e609fd7a-8f08-40ab-8c54-aaf5b6ab0370",
+		"tenantId": "96cec2b2-bc7c-49af-bb85-b8c14d46a1a1"
+	}
+}
