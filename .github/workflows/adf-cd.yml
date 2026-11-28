@@ -1,0 +1,194 @@
+name: FileBridge - ADF CD DEV
+
+on:
+  workflow_run:
+    workflows:
+      - FileBridge - ADF CI
+    types:
+      - completed
+    branches:
+      - develop
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: filebridge-adf-dev-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy-dev:
+    name: Deploy ADF ARM Template to DEV
+
+    if: >-
+      ${{
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'develop'
+      }}
+
+    runs-on: ubuntu-latest
+
+    environment: dev
+
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      ADF_NAME: ${{ vars.ADF_NAME }}
+      ADLS_ACCOUNT_NAME: ${{ vars.ADLS_ACCOUNT_NAME }}
+
+      ARM_TEMPLATE: artifacts/ArmTemplate/ARMTemplateForFactory.json
+
+    steps:
+      - name: Validate deployment configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          : "${AZURE_CLIENT_ID:?Missing Azure Client ID}"
+          : "${AZURE_TENANT_ID:?Missing Azure Tenant ID}"
+          : "${AZURE_SUBSCRIPTION_ID:?Missing Azure Subscription ID}"
+
+          : "${AZURE_RESOURCE_GROUP:?Missing DEV Resource Group}"
+          : "${ADF_NAME:?Missing DEV Data Factory name}"
+          : "${ADLS_ACCOUNT_NAME:?Missing DEV Storage Account name}"
+
+          echo "DEV deployment configuration verified."
+
+      - name: Download ARM artifact from CI run
+        uses: actions/download-artifact@v8
+        with:
+          name: filebridge-adf-arm-${{ github.event.workflow_run.head_sha }}
+          path: artifacts/ArmTemplate
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify downloaded ARM artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -s "$ARM_TEMPLATE"
+
+          test -s artifacts/ArmTemplate/ARMTemplateParametersForFactory.json
+
+          echo "ARM deployment template found."
+          find artifacts/ArmTemplate -maxdepth 2 -type f -print | sort
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify Azure deployment identity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTUAL_SUBSCRIPTION=$(az account show \
+            --query id \
+            --output tsv)
+
+          [[ "$ACTUAL_SUBSCRIPTION" == "$AZURE_SUBSCRIPTION_ID" ]]
+
+          echo "Azure OIDC authentication successful."
+          echo "DEV subscription verified."
+
+      - name: Validate ARM deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          EXPECTED_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
+
+          az deployment group validate \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --template-file "$ARM_TEMPLATE" \
+            --mode Incremental \
+            --parameters \
+              factoryName="$ADF_NAME" \
+              ls_adls_gen2_landing_properties_typeProperties_url="$EXPECTED_STORAGE_URL" \
+              ls_http_orders_source_properties_typeProperties_url="https://raw.githubusercontent.com/" \
+            --only-show-errors \
+            --output json
+
+          echo "ARM deployment validation successful."
+
+      - name: Deploy ARM template to DEV
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DEPLOYMENT_NAME="filebridge-dev-${{ github.event.workflow_run.id }}"
+
+          EXPECTED_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
+
+          az deployment group create \
+            --name "$DEPLOYMENT_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --template-file "$ARM_TEMPLATE" \
+            --mode Incremental \
+            --parameters \
+              factoryName="$ADF_NAME" \
+              ls_adls_gen2_landing_properties_typeProperties_url="$EXPECTED_STORAGE_URL" \
+              ls_http_orders_source_properties_typeProperties_url="https://raw.githubusercontent.com/" \
+            --only-show-errors \
+            --output json
+
+          echo "ARM deployment submitted successfully."
+
+          echo "DEPLOYMENT_NAME=$DEPLOYMENT_NAME" >> "$GITHUB_ENV"
+
+      - name: Verify ARM deployment status
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DEPLOYMENT_STATE=$(az deployment group show \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$DEPLOYMENT_NAME" \
+            --query properties.provisioningState \
+            --output tsv)
+
+          echo "Deployment state: $DEPLOYMENT_STATE"
+
+          [[ "$DEPLOYMENT_STATE" == "Succeeded" ]]
+
+      - name: Verify deployed ADF resources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FACTORY_ID="/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/${AZURE_RESOURCE_GROUP}/providers/Microsoft.DataFactory/factories/${ADF_NAME}"
+
+          PIPELINE_NAME=$(az resource show \
+            --ids "${FACTORY_ID}/pipelines/pl_copy_orders_to_adls" \
+            --api-version 2018-06-01 \
+            --query name \
+            --output tsv)
+
+          STORAGE_URL=$(az resource show \
+            --ids "${FACTORY_ID}/linkedServices/ls_adls_gen2_landing" \
+            --api-version 2018-06-01 \
+            --query properties.typeProperties.url \
+            --output tsv)
+
+          EXPECTED_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
+
+          test -n "$PIPELINE_NAME"
+
+          [[ "${STORAGE_URL%/}" == "${EXPECTED_STORAGE_URL%/}" ]]
+
+          echo "PASS: Pipeline deployed: $PIPELINE_NAME"
+          echo "PASS: DEV storage URL verified."
