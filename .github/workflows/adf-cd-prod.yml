@@ -1,0 +1,332 @@
+name: FileBridge - ADF CD PROD
+
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: "DEV CI run ID for the artifact promoted through QA"
+        required: true
+        default: "46118054452"
+        type: string
+
+      qa_run_id:
+        description: "Successful QA deployment run ID"
+        required: true
+        default: "46119028643"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: filebridge-adf-prod-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy-prod:
+    name: Promote QA-Verified Artifact to PROD
+
+    if: github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+
+    environment: prod
+
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+
+    env:
+      CI_RUN_ID: ${{ inputs.ci_run_id }}
+      QA_RUN_ID: ${{ inputs.qa_run_id }}
+
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      ADF_NAME: ${{ vars.ADF_NAME }}
+      ADLS_ACCOUNT_NAME: ${{ vars.ADLS_ACCOUNT_NAME }}
+
+      ARM_TEMPLATE: artifacts/ArmTemplate/ARMTemplateForFactory.json
+
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate QA and DEV release evidence
+        id: release-evidence
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$QA_RUN_ID" =~ ^[0-9]+$ ]]
+
+          : "${AZURE_CLIENT_ID:?Missing PROD Client ID}"
+          : "${AZURE_TENANT_ID:?Missing Tenant ID}"
+          : "${AZURE_SUBSCRIPTION_ID:?Missing Subscription ID}"
+          : "${AZURE_RESOURCE_GROUP:?Missing PROD Resource Group}"
+          : "${ADF_NAME:?Missing PROD Data Factory}"
+          : "${ADLS_ACCOUNT_NAME:?Missing PROD Storage Account}"
+
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+
+          # Verify successful DEV CI run.
+          CI_JSON=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "${API}/actions/runs/${CI_RUN_ID}")
+
+          SOURCE_SHA=$(echo "$CI_JSON" | jq -r '.head_sha')
+
+          [[ "$(echo "$CI_JSON" | jq -r '.head_branch')" == "develop" ]]
+          [[ "$(echo "$CI_JSON" | jq -r '.path')" == ".github/workflows/adf-ci.yml" ]]
+          [[ "$(echo "$CI_JSON" | jq -r '.conclusion')" == "success" ]]
+          [[ "$(echo "$CI_JSON" | jq -r '.status')" == "completed" ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+
+          # Verify successful QA deployment run.
+          QA_JSON=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "${API}/actions/runs/${QA_RUN_ID}")
+
+          QA_SHA=$(echo "$QA_JSON" | jq -r '.head_sha')
+
+          [[ "$(echo "$QA_JSON" | jq -r '.name')" == "FileBridge - ADF CD QA" ]]
+          [[ "$(echo "$QA_JSON" | jq -r '.path')" == ".github/workflows/adf-cd-qa.yml" ]]
+          [[ "$(echo "$QA_JSON" | jq -r '.head_branch')" == "main" ]]
+          [[ "$(echo "$QA_JSON" | jq -r '.conclusion')" == "success" ]]
+          [[ "$(echo "$QA_JSON" | jq -r '.status')" == "completed" ]]
+
+          git fetch origin main --no-tags
+
+          git merge-base --is-ancestor "$SOURCE_SHA" origin/main
+          git merge-base --is-ancestor "$QA_SHA" origin/main
+
+          # Verify the QA deployment job succeeded.
+          QA_JOBS=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "${API}/actions/runs/${QA_RUN_ID}/jobs?per_page=100")
+
+          QA_JOB_ID=$(echo "$QA_JOBS" | jq -r '
+            .jobs[]
+            | select(
+                .name == "Promote DEV Artifact to QA"
+                and .conclusion == "success"
+              )
+            | .id
+          ' | head -n 1)
+
+          [[ -n "$QA_JOB_ID" ]]
+
+          # Verify that QA deployed the same CI run selected for PROD.
+          curl --fail --silent --show-error --location \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "${API}/actions/jobs/${QA_JOB_ID}/logs" \
+            --output "$RUNNER_TEMP/qa-logs.zip"
+
+          unzip -p "$RUNNER_TEMP/qa-logs.zip" \
+            | tr -d '\r' > "$RUNNER_TEMP/qa-job.log"
+
+          grep -Fq "CI_RUN_ID: ${CI_RUN_ID}" \
+            "$RUNNER_TEMP/qa-job.log"
+
+          grep -Fq "PASS: QA pipeline deployed." \
+            "$RUNNER_TEMP/qa-job.log"
+
+          grep -Fq "PASS: QA storage URL verified." \
+            "$RUNNER_TEMP/qa-job.log"
+
+          # Verify the exact CI artifact still exists.
+          ARTIFACT_NAME="filebridge-adf-arm-${SOURCE_SHA}"
+
+          ARTIFACTS_JSON=$(curl --fail --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "${API}/actions/runs/${CI_RUN_ID}/artifacts?per_page=100")
+
+          echo "$ARTIFACTS_JSON" | jq -e \
+            --arg name "$ARTIFACT_NAME" '
+              .artifacts[]
+              | select(.name == $name and .expired == false)
+            ' >/dev/null
+
+          echo "PASS: DEV CI run verified."
+          echo "PASS: QA deployment verified."
+          echo "PASS: QA used the same DEV CI run."
+          echo "PASS: Exact ARM artifact is available."
+
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Download exact QA-tested DEV CI artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: filebridge-adf-arm-${{ steps.release-evidence.outputs.source_sha }}
+          path: artifacts/ArmTemplate
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.ci_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify ARM artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -s "$ARM_TEMPLATE"
+
+          test -s artifacts/ArmTemplate/ARMTemplateParametersForFactory.json
+
+          jq -e '.resources[] |
+            select(
+              .type == "Microsoft.DataFactory/factories/pipelines"
+            )' "$ARM_TEMPLATE" >/dev/null
+
+          echo "PASS: ARM template verified."
+          echo "Source SHA: ${{ steps.release-evidence.outputs.source_sha }}"
+
+      - name: Azure Login using PROD OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify PROD deployment identity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTUAL_CLIENT_ID=$(az account show \
+            --query user.name --output tsv)
+
+          ACTUAL_USER_TYPE=$(az account show \
+            --query user.type --output tsv)
+
+          ACTUAL_TENANT_ID=$(az account show \
+            --query tenantId --output tsv)
+
+          ACTUAL_SUBSCRIPTION_ID=$(az account show \
+            --query id --output tsv)
+
+          [[ "$ACTUAL_CLIENT_ID" == "$AZURE_CLIENT_ID" ]]
+          [[ "$ACTUAL_USER_TYPE" == "servicePrincipal" ]]
+          [[ "$ACTUAL_TENANT_ID" == "$AZURE_TENANT_ID" ]]
+          [[ "$ACTUAL_SUBSCRIPTION_ID" == "$AZURE_SUBSCRIPTION_ID" ]]
+
+          echo "PASS: PROD service principal authenticated."
+          echo "PASS: PROD tenant and subscription verified."
+
+      - name: Validate PROD ARM deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          EXPECTED_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
+
+          az deployment group validate \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --template-file "$ARM_TEMPLATE" \
+            --mode Incremental \
+            --parameters \
+              factoryName="$ADF_NAME" \
+              ls_adls_gen2_landing_properties_typeProperties_url="$EXPECTED_STORAGE_URL" \
+              ls_http_orders_source_properties_typeProperties_url="https://raw.githubusercontent.com/" \
+            --only-show-errors \
+            --output json
+
+          echo "PASS: PROD ARM deployment validation successful."
+
+      - name: Deploy same ARM artifact to PROD
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DEPLOYMENT_NAME="filebridge-prod-${CI_RUN_ID}"
+
+          EXPECTED_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
+
+          az deployment group create \
+            --name "$DEPLOYMENT_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --template-file "$ARM_TEMPLATE" \
+            --mode Incremental \
+            --parameters \
+              factoryName="$ADF_NAME" \
+              ls_adls_gen2_landing_properties_typeProperties_url="$EXPECTED_STORAGE_URL" \
+              ls_http_orders_source_properties_typeProperties_url="https://raw.githubusercontent.com/" \
+            --only-show-errors \
+            --output json
+
+          echo "DEPLOYMENT_NAME=$DEPLOYMENT_NAME" >> "$GITHUB_ENV"
+
+          echo "PROD ARM deployment submitted."
+
+      - name: Verify PROD deployment status
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DEPLOYMENT_STATE=$(az deployment group show \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --name "$DEPLOYMENT_NAME" \
+            --query properties.provisioningState \
+            --output tsv)
+
+          echo "PROD deployment state: $DEPLOYMENT_STATE"
+
+          [[ "$DEPLOYMENT_STATE" == "Succeeded" ]]
+
+      - name: Verify PROD Data Factory resources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FACTORY_ID="/subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/${AZURE_RESOURCE_GROUP}/providers/Microsoft.DataFactory/factories/${ADF_NAME}"
+
+          PIPELINE_NAME=$(az resource show \
+            --ids "${FACTORY_ID}/pipelines/pl_copy_orders_to_adls" \
+            --api-version 2018-06-01 \
+            --query name \
+            --output tsv)
+
+          STORAGE_URL=$(az resource show \
+            --ids "${FACTORY_ID}/linkedServices/ls_adls_gen2_landing" \
+            --api-version 2018-06-01 \
+            --query properties.typeProperties.url \
+            --output tsv)
+
+          EXPECTED_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
+
+          [[ "$PIPELINE_NAME" == "pl_copy_orders_to_adls" ]]
+          [[ "${STORAGE_URL%/}" == "${EXPECTED_STORAGE_URL%/}" ]]
+
+          echo "PASS: PROD pipeline deployed."
+          echo "PASS: PROD storage URL verified."
+
+      - name: Write production release summary
+        shell: bash
+        run: |
+          {
+            echo "## FileBridge PROD deployment"
+            echo ""
+            echo "- DEV CI Run: ${CI_RUN_ID}"
+            echo "- QA Deployment Run: ${QA_RUN_ID}"
+            echo "- Source Commit: ${{ steps.release-evidence.outputs.source_sha }}"
+            echo "- Production Factory: ${ADF_NAME}"
+            echo "- Resource Group: ${AZURE_RESOURCE_GROUP}"
+            echo "- Storage Account: ${ADLS_ACCOUNT_NAME}"
+            echo "- Deployment: ${DEPLOYMENT_NAME}"
+            echo "- Status: Succeeded"
+          } >> "$GITHUB_STEP_SUMMARY"
