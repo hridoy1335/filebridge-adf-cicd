@@ -1,0 +1,10 @@
+{
+	"name": "ls_adls_gen2_landing",
+	"properties": {
+		"annotations": [],
+		"type": "AzureBlobFS",
+		"typeProperties": {
+			"url": "https://stfilebridgedev.dfs.core.windows.net/"
+		}
+	}
+}
