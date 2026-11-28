@@ -4,15 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       ci_run_id:
-        description: "DEV CI run ID for the artifact promoted through QA"
+        description: "Successful DEV CI run ID whose ARM artifact passed QA"
         required: true
-        default: "46118054452"
         type: string
 
       qa_run_id:
-        description: "Successful QA deployment run ID"
+        description: "Successful QA deployment run ID that uploaded QA release evidence"
         required: true
-        default: "46119028643"
         type: string
 
 permissions:
@@ -26,11 +24,9 @@ concurrency:
 jobs:
   deploy-prod:
     name: Promote QA-Verified Artifact to PROD
-
     if: github.ref == 'refs/heads/main'
-
     runs-on: ubuntu-latest
-
+    timeout-minutes: 45
     environment: prod
 
     permissions:
@@ -51,6 +47,7 @@ jobs:
       ADLS_ACCOUNT_NAME: ${{ vars.ADLS_ACCOUNT_NAME }}
 
       ARM_TEMPLATE: artifacts/ArmTemplate/ARMTemplateForFactory.json
+      ARM_PARAMETERS: artifacts/ArmTemplate/ARMTemplateParametersForFactory.json
 
     steps:
       - name: Checkout release branch
@@ -60,8 +57,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      
-      - name: Validate QA and DEV release evidence
+      - name: Validate CI run, QA run, and release artifacts
         id: release-evidence
         shell: bash
         env:
@@ -69,54 +65,103 @@ jobs:
         run: |
           set -euo pipefail
 
-          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]]
-          [[ "$QA_RUN_ID" =~ ^[0-9]+$ ]]
+          # ------------------------------------------------------------
+          # 1. Validate inputs and PROD configuration
+          # ------------------------------------------------------------
+          [[ "$CI_RUN_ID" =~ ^[0-9]+$ ]] || {
+            echo "::error::ci_run_id must contain only digits."
+            exit 1
+          }
 
-          : "${AZURE_CLIENT_ID:?Missing PROD Client ID}"
-          : "${AZURE_TENANT_ID:?Missing Tenant ID}"
-          : "${AZURE_SUBSCRIPTION_ID:?Missing Subscription ID}"
-          : "${AZURE_RESOURCE_GROUP:?Missing PROD Resource Group}"
-          : "${ADF_NAME:?Missing PROD Data Factory}"
-          : "${ADLS_ACCOUNT_NAME:?Missing PROD Storage Account}"
+          [[ "$QA_RUN_ID" =~ ^[0-9]+$ ]] || {
+            echo "::error::qa_run_id must contain only digits."
+            exit 1
+          }
 
-          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          [[ "$CI_RUN_ID" != "$QA_RUN_ID" ]] || {
+            echo "::error::CI run ID and QA run ID cannot be the same."
+            exit 1
+          }
 
-          CI_JSON=$(curl --fail --silent --show-error \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            "${API}/actions/runs/${CI_RUN_ID}")
+          : "${AZURE_CLIENT_ID:?Missing PROD variable AZURE_CLIENT_ID}"
+          : "${AZURE_TENANT_ID:?Missing PROD variable AZURE_TENANT_ID}"
+          : "${AZURE_SUBSCRIPTION_ID:?Missing PROD variable AZURE_SUBSCRIPTION_ID}"
+          : "${AZURE_RESOURCE_GROUP:?Missing PROD variable AZURE_RESOURCE_GROUP}"
+          : "${ADF_NAME:?Missing PROD variable ADF_NAME}"
+          : "${ADLS_ACCOUNT_NAME:?Missing PROD variable ADLS_ACCOUNT_NAME}"
+
+          API="${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY}"
+
+          api_get() {
+            curl --fail --silent --show-error \
+              --retry 3 \
+              --retry-all-errors \
+              --retry-delay 2 \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "$1"
+          }
+
+          # ------------------------------------------------------------
+          # 2. Validate the original DEV CI workflow run
+          # ------------------------------------------------------------
+          CI_JSON=$(api_get "${API}/actions/runs/${CI_RUN_ID}")
+
+          if ! echo "$CI_JSON" | jq -e '
+            .head_branch == "develop"
+            and .path == ".github/workflows/adf-ci.yml"
+            and .status == "completed"
+            and .conclusion == "success"
+          ' >/dev/null; then
+            echo "::error::The selected CI run is not a successful completed DEV CI run from develop. Check the run ID and workflow."
+            exit 1
+          fi
 
           SOURCE_SHA=$(echo "$CI_JSON" | jq -r '.head_sha')
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::The DEV CI run returned an invalid source commit SHA."
+            exit 1
+          }
 
-          [[ "$(echo "$CI_JSON" | jq -r '.head_branch')" == "develop" ]]
-          [[ "$(echo "$CI_JSON" | jq -r '.path')" == ".github/workflows/adf-ci.yml" ]]
-          [[ "$(echo "$CI_JSON" | jq -r '.conclusion')" == "success" ]]
-          [[ "$(echo "$CI_JSON" | jq -r '.status')" == "completed" ]]
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # ------------------------------------------------------------
+          # 3. Validate the successful QA workflow run
+          # ------------------------------------------------------------
+          QA_JSON=$(api_get "${API}/actions/runs/${QA_RUN_ID}")
 
-          QA_JSON=$(curl --fail --silent --show-error \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            "${API}/actions/runs/${QA_RUN_ID}")
+          if ! echo "$QA_JSON" | jq -e '
+            .name == "FileBridge - ADF CD QA"
+            and .path == ".github/workflows/adf-cd-qa.yml"
+            and .head_branch == "main"
+            and .status == "completed"
+            and .conclusion == "success"
+          ' >/dev/null; then
+            echo "::error::The selected QA run is not a successful completed FileBridge QA deployment from main. Check the run ID and workflow."
+            exit 1
+          fi
 
           QA_SHA=$(echo "$QA_JSON" | jq -r '.head_sha')
+          [[ "$QA_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::The QA run returned an invalid commit SHA."
+            exit 1
+          }
 
-          [[ "$(echo "$QA_JSON" | jq -r '.name')" == "FileBridge - ADF CD QA" ]]
-          [[ "$(echo "$QA_JSON" | jq -r '.path')" == ".github/workflows/adf-cd-qa.yml" ]]
-          [[ "$(echo "$QA_JSON" | jq -r '.head_branch')" == "main" ]]
-          [[ "$(echo "$QA_JSON" | jq -r '.conclusion')" == "success" ]]
-          [[ "$(echo "$QA_JSON" | jq -r '.status')" == "completed" ]]
-          [[ "$QA_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # The workflow checkout fetched the full main history. Verify both
+          # release commits are contained in the currently checked-out main.
+          if ! git merge-base --is-ancestor "$SOURCE_SHA" HEAD; then
+            echo "::error::The DEV source commit is not an ancestor of the current main branch. Merge/promote that source commit to main before PROD."
+            exit 1
+          fi
 
-          git fetch origin main --no-tags
+          if ! git merge-base --is-ancestor "$QA_SHA" HEAD; then
+            echo "::error::The QA workflow commit is not an ancestor of the current main branch. Use a QA run from the current main release history."
+            exit 1
+          fi
 
-          git merge-base --is-ancestor "$SOURCE_SHA" origin/main
-          git merge-base --is-ancestor "$QA_SHA" origin/main
-
-          QA_JOBS=$(curl --fail --silent --show-error \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            "${API}/actions/runs/${QA_RUN_ID}/jobs?per_page=100")
+          # ------------------------------------------------------------
+          # 4. Confirm the QA deployment job succeeded
+          # ------------------------------------------------------------
+          QA_JOBS=$(api_get "${API}/actions/runs/${QA_RUN_ID}/jobs?per_page=100")
 
           QA_JOB_COUNT=$(echo "$QA_JOBS" | jq '
             [
@@ -128,39 +173,61 @@ jobs:
             ] | length
           ')
 
-          [[ "$QA_JOB_COUNT" -eq 1 ]]
+          [[ "$QA_JOB_COUNT" -eq 1 ]] || {
+            echo "::error::The selected QA run does not contain exactly one successful 'Promote DEV Artifact to QA' job."
+            exit 1
+          }
 
-          ARTIFACT_NAME="filebridge-adf-arm-${SOURCE_SHA}"
+          # ------------------------------------------------------------
+          # 5. Preflight the QA evidence artifact BEFORE downloading it
+          # ------------------------------------------------------------
+          QA_EVIDENCE_NAME="filebridge-qa-evidence-${QA_RUN_ID}"
+          QA_ARTIFACTS_JSON=$(api_get "${API}/actions/runs/${QA_RUN_ID}/artifacts?per_page=100")
 
-          ARTIFACTS_JSON=$(curl --fail --silent --show-error \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            "${API}/actions/runs/${CI_RUN_ID}/artifacts?per_page=100")
+          if ! echo "$QA_ARTIFACTS_JSON" | jq -e \
+            --arg name "$QA_EVIDENCE_NAME" '
+              [.artifacts[] | select(.name == $name and .expired == false)]
+              | length == 1
+            ' >/dev/null; then
+            echo "::error title=QA evidence artifact missing::QA run ${QA_RUN_ID} does not contain an unexpired artifact named ${QA_EVIDENCE_NAME}. Re-run 'FileBridge - ADF CD QA' after its 'Upload QA release evidence' step has been committed. Then use the NEW successful QA run ID here."
+            exit 1
+          fi
 
-          echo "$ARTIFACTS_JSON" | jq -e \
-            --arg name "$ARTIFACT_NAME" '
-              .artifacts[]
-              | select(.name == $name and .expired == false)
-            ' >/dev/null
+          # ------------------------------------------------------------
+          # 6. Preflight the exact original DEV CI ARM artifact
+          # ------------------------------------------------------------
+          CI_ARTIFACT_NAME="filebridge-adf-arm-${SOURCE_SHA}"
+          CI_ARTIFACTS_JSON=$(api_get "${API}/actions/runs/${CI_RUN_ID}/artifacts?per_page=100")
 
-          echo "PASS: DEV CI run verified."
-          echo "PASS: QA workflow succeeded."
+          if ! echo "$CI_ARTIFACTS_JSON" | jq -e \
+            --arg name "$CI_ARTIFACT_NAME" '
+              [.artifacts[] | select(.name == $name and .expired == false)]
+              | length == 1
+            ' >/dev/null; then
+            echo "::error title=DEV CI artifact missing::The selected DEV CI run ${CI_RUN_ID} does not contain the required unexpired artifact ${CI_ARTIFACT_NAME}. Re-run DEV CI and QA promotion using the new CI artifact."
+            exit 1
+          fi
+
+          echo "PASS: DEV CI workflow run verified."
+          echo "PASS: QA workflow run verified."
           echo "PASS: QA deployment job succeeded."
-          echo "PASS: Original CI artifact is available."
+          echo "PASS: QA evidence artifact exists and is not expired."
+          echo "PASS: Exact original DEV CI ARM artifact exists and is not expired."
 
-          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
-          echo "qa_sha=$QA_SHA" >> "$GITHUB_OUTPUT"
+          echo "source_sha=${SOURCE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "qa_sha=${QA_SHA}" >> "$GITHUB_OUTPUT"
+          echo "ci_artifact_name=${CI_ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "qa_evidence_name=${QA_EVIDENCE_NAME}" >> "$GITHUB_OUTPUT"
 
-          
       - name: Download QA release evidence
         uses: actions/download-artifact@v8
         with:
-          name: filebridge-qa-evidence-${{ inputs.qa_run_id }}
+          name: ${{ steps.release-evidence.outputs.qa_evidence_name }}
           path: qa-evidence
           repository: ${{ github.repository }}
           run-id: ${{ inputs.qa_run_id }}
           github-token: ${{ github.token }}
-          
+
       - name: Verify QA release evidence
         shell: bash
         env:
@@ -171,9 +238,12 @@ jobs:
 
           EVIDENCE="qa-evidence/qa-release-evidence.json"
 
-          test -s "$EVIDENCE"
+          test -s "$EVIDENCE" || {
+            echo "::error::QA evidence file is missing or empty: ${EVIDENCE}"
+            exit 1
+          }
 
-          jq -e \
+          if ! jq -e \
             --arg ci_run_id "$CI_RUN_ID" \
             --arg ci_sha "$EXPECTED_CI_SHA" \
             --arg ci_artifact "filebridge-adf-arm-${EXPECTED_CI_SHA}" \
@@ -182,10 +252,10 @@ jobs:
             '
               .schema_version == 1
               and .environment == "qa"
-              and .ci.run_id == $ci_run_id
+              and (.ci.run_id | tostring) == $ci_run_id
               and .ci.source_sha == $ci_sha
               and .ci.artifact_name == $ci_artifact
-              and .qa.run_id == $qa_run_id
+              and (.qa.run_id | tostring) == $qa_run_id
               and .qa.commit_sha == $qa_sha
               and .qa.resource_group == "rg-filebridge-qa"
               and .qa.factory_name == "adf-filebridge-qa"
@@ -194,37 +264,54 @@ jobs:
               and .deployment.status == "Succeeded"
               and .verification.pipeline_name == "pl_copy_orders_to_adls"
               and .verification.result == "passed"
-            ' "$EVIDENCE" >/dev/null
+            ' "$EVIDENCE" >/dev/null; then
+            echo "::error::QA release evidence does not match the selected DEV CI run, QA run, or expected QA deployment verification."
+            exit 1
+          fi
 
-          echo "PASS: QA evidence matches the selected CI run."
-          echo "PASS: QA deployment and destination verified."
-          echo "PASS: Exact release approved for PROD."
+          echo "PASS: QA evidence matches the selected CI run and QA run."
+          echo "PASS: QA deployment target and pipeline verification are valid."
+          echo "PASS: Exact QA-tested release is approved for PROD."
 
-
-      - name: Download exact QA-tested DEV CI artifact
+      - name: Download exact QA-tested DEV CI ARM artifact
         uses: actions/download-artifact@v8
         with:
-          name: filebridge-adf-arm-${{ steps.release-evidence.outputs.source_sha }}
+          name: ${{ steps.release-evidence.outputs.ci_artifact_name }}
           path: artifacts/ArmTemplate
           repository: ${{ github.repository }}
           run-id: ${{ inputs.ci_run_id }}
           github-token: ${{ github.token }}
 
-      - name: Verify ARM artifact
+      - name: Verify ARM template and parameter file
         shell: bash
         run: |
           set -euo pipefail
 
-          test -s "$ARM_TEMPLATE"
+          test -s "$ARM_TEMPLATE" || {
+            echo "::error::ARM template is missing or empty."
+            exit 1
+          }
 
-          test -s artifacts/ArmTemplate/ARMTemplateParametersForFactory.json
+          test -s "$ARM_PARAMETERS" || {
+            echo "::error::ARM template parameter file is missing or empty."
+            exit 1
+          }
 
-          jq -e '.resources[] |
-            select(
-              .type == "Microsoft.DataFactory/factories/pipelines"
-            )' "$ARM_TEMPLATE" >/dev/null
+          jq -e '
+            .resources[]
+            | select(.type == "Microsoft.DataFactory/factories/pipelines")
+          ' "$ARM_TEMPLATE" >/dev/null || {
+            echo "::error::The ARM template does not contain an ADF pipeline resource."
+            exit 1
+          }
 
-          echo "PASS: ARM template verified."
+          jq -e '.parameters | type == "object"' "$ARM_PARAMETERS" >/dev/null || {
+            echo "::error::The ARM parameter file does not contain a parameters object."
+            exit 1
+          }
+
+          echo "PASS: Original DEV CI ARM template verified."
+          echo "PASS: Original DEV CI ARM parameter file verified."
           echo "Source SHA: ${{ steps.release-evidence.outputs.source_sha }}"
 
       - name: Azure Login using PROD OIDC
@@ -239,24 +326,32 @@ jobs:
         run: |
           set -euo pipefail
 
-          ACTUAL_CLIENT_ID=$(az account show \
-            --query user.name --output tsv)
+          ACTUAL_CLIENT_ID=$(az account show --query user.name --output tsv)
+          ACTUAL_USER_TYPE=$(az account show --query user.type --output tsv)
+          ACTUAL_TENANT_ID=$(az account show --query tenantId --output tsv)
+          ACTUAL_SUBSCRIPTION_ID=$(az account show --query id --output tsv)
 
-          ACTUAL_USER_TYPE=$(az account show \
-            --query user.type --output tsv)
+          [[ "$ACTUAL_CLIENT_ID" == "$AZURE_CLIENT_ID" ]] || {
+            echo "::error::Authenticated service principal client ID does not match PROD AZURE_CLIENT_ID."
+            exit 1
+          }
 
-          ACTUAL_TENANT_ID=$(az account show \
-            --query tenantId --output tsv)
+          [[ "$ACTUAL_USER_TYPE" == "servicePrincipal" ]] || {
+            echo "::error::Azure login did not use a service principal."
+            exit 1
+          }
 
-          ACTUAL_SUBSCRIPTION_ID=$(az account show \
-            --query id --output tsv)
+          [[ "$ACTUAL_TENANT_ID" == "$AZURE_TENANT_ID" ]] || {
+            echo "::error::Authenticated tenant does not match PROD AZURE_TENANT_ID."
+            exit 1
+          }
 
-          [[ "$ACTUAL_CLIENT_ID" == "$AZURE_CLIENT_ID" ]]
-          [[ "$ACTUAL_USER_TYPE" == "servicePrincipal" ]]
-          [[ "$ACTUAL_TENANT_ID" == "$AZURE_TENANT_ID" ]]
-          [[ "$ACTUAL_SUBSCRIPTION_ID" == "$AZURE_SUBSCRIPTION_ID" ]]
+          [[ "$ACTUAL_SUBSCRIPTION_ID" == "$AZURE_SUBSCRIPTION_ID" ]] || {
+            echo "::error::Authenticated subscription does not match PROD AZURE_SUBSCRIPTION_ID."
+            exit 1
+          }
 
-          echo "PASS: PROD service principal authenticated."
+          echo "PASS: PROD service principal authenticated through OIDC."
           echo "PASS: PROD tenant and subscription verified."
 
       - name: Validate PROD ARM deployment
@@ -270,7 +365,7 @@ jobs:
             --resource-group "$AZURE_RESOURCE_GROUP" \
             --template-file "$ARM_TEMPLATE" \
             --mode Incremental \
-            --parameters \
+            --parameters "@${ARM_PARAMETERS}" \
               factoryName="$ADF_NAME" \
               ls_adls_gen2_landing_properties_typeProperties_url="$EXPECTED_STORAGE_URL" \
               ls_http_orders_source_properties_typeProperties_url="https://raw.githubusercontent.com/" \
@@ -284,8 +379,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          DEPLOYMENT_NAME="filebridge-prod-${CI_RUN_ID}"
-
+          DEPLOYMENT_NAME="filebridge-prod-${CI_RUN_ID}-${GITHUB_RUN_ID}"
           EXPECTED_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
 
           az deployment group create \
@@ -293,15 +387,14 @@ jobs:
             --resource-group "$AZURE_RESOURCE_GROUP" \
             --template-file "$ARM_TEMPLATE" \
             --mode Incremental \
-            --parameters \
+            --parameters "@${ARM_PARAMETERS}" \
               factoryName="$ADF_NAME" \
               ls_adls_gen2_landing_properties_typeProperties_url="$EXPECTED_STORAGE_URL" \
               ls_http_orders_source_properties_typeProperties_url="https://raw.githubusercontent.com/" \
             --only-show-errors \
             --output json
 
-          echo "DEPLOYMENT_NAME=$DEPLOYMENT_NAME" >> "$GITHUB_ENV"
-
+          echo "DEPLOYMENT_NAME=${DEPLOYMENT_NAME}" >> "$GITHUB_ENV"
           echo "PROD ARM deployment submitted."
 
       - name: Verify PROD deployment status
@@ -315,9 +408,12 @@ jobs:
             --query properties.provisioningState \
             --output tsv)
 
-          echo "PROD deployment state: $DEPLOYMENT_STATE"
+          echo "PROD deployment state: ${DEPLOYMENT_STATE}"
 
-          [[ "$DEPLOYMENT_STATE" == "Succeeded" ]]
+          [[ "$DEPLOYMENT_STATE" == "Succeeded" ]] || {
+            echo "::error::PROD ARM deployment did not reach Succeeded state."
+            exit 1
+          }
 
       - name: Verify PROD Data Factory resources
         shell: bash
@@ -340,11 +436,18 @@ jobs:
 
           EXPECTED_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
 
-          [[ "$PIPELINE_NAME" == "pl_copy_orders_to_adls" ]]
-          [[ "${STORAGE_URL%/}" == "${EXPECTED_STORAGE_URL%/}" ]]
+          [[ "$PIPELINE_NAME" == "pl_copy_orders_to_adls" ]] || {
+            echo "::error::Expected PROD pipeline pl_copy_orders_to_adls was not found."
+            exit 1
+          }
+
+          [[ "${STORAGE_URL%/}" == "${EXPECTED_STORAGE_URL%/}" ]] || {
+            echo "::error::PROD linked service storage URL does not match the PROD storage account."
+            exit 1
+          }
 
           echo "PASS: PROD pipeline deployed."
-          echo "PASS: PROD storage URL verified."
+          echo "PASS: PROD linked service points to the PROD storage account."
 
       - name: Write production release summary
         shell: bash
@@ -355,6 +458,8 @@ jobs:
             echo "- DEV CI Run: ${CI_RUN_ID}"
             echo "- QA Deployment Run: ${QA_RUN_ID}"
             echo "- Source Commit: ${{ steps.release-evidence.outputs.source_sha }}"
+            echo "- QA Evidence Artifact: ${{ steps.release-evidence.outputs.qa_evidence_name }}"
+            echo "- DEV ARM Artifact: ${{ steps.release-evidence.outputs.ci_artifact_name }}"
             echo "- Production Factory: ${ADF_NAME}"
             echo "- Resource Group: ${AZURE_RESOURCE_GROUP}"
             echo "- Storage Account: ${ADLS_ACCOUNT_NAME}"
