@@ -1,0 +1,31 @@
+{
+	"name": "ds_orders_http_csv",
+	"properties": {
+		"linkedServiceName": {
+			"referenceName": "ls_http_orders_source",
+			"type": "LinkedServiceReference"
+		},
+		"parameters": {
+			"p_fileName": {
+				"type": "string",
+				"defaultValue": "orders.csv"
+			}
+		},
+		"annotations": [],
+		"type": "DelimitedText",
+		"typeProperties": {
+			"location": {
+				"type": "HttpServerLocation",
+				"relativeUrl": {
+					"value": "@concat(\n    'hridoy1335/filebridge-adf-cicd/develop/sample-data/',\n    dataset().p_fileName\n)",
+					"type": "Expression"
+				}
+			},
+			"columnDelimiter": ",",
+			"escapeChar": "\\",
+			"firstRowAsHeader": true,
+			"quoteChar": "\""
+		},
+		"schema": []
+	}
+}
