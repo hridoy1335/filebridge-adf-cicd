@@ -1,0 +1,14 @@
+# Node dependencies
+node_modules/
+**/node_modules/
+
+# Generated ARM build output
+artifacts/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Operating system files
+.DS_Store
