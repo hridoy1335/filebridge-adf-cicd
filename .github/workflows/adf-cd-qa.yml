@@ -248,3 +248,69 @@ jobs:
 
           echo "PASS: QA pipeline deployed."
           echo "PASS: QA storage URL verified."
+
+          
+      - name: Create QA release evidence
+        shell: bash
+        env:
+          QA_SOURCE_SHA: ${{ steps.verify-ci.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p qa-evidence
+
+          QA_STORAGE_URL="https://${ADLS_ACCOUNT_NAME}.dfs.core.windows.net/"
+
+          jq -n \
+            --arg environment "qa" \
+            --arg ci_run_id "$CI_RUN_ID" \
+            --arg source_sha "$QA_SOURCE_SHA" \
+            --arg ci_artifact_name "filebridge-adf-arm-${QA_SOURCE_SHA}" \
+            --arg qa_run_id "$GITHUB_RUN_ID" \
+            --arg qa_commit_sha "$GITHUB_SHA" \
+            --arg resource_group "$AZURE_RESOURCE_GROUP" \
+            --arg factory_name "$ADF_NAME" \
+            --arg storage_account "$ADLS_ACCOUNT_NAME" \
+            --arg storage_url "$QA_STORAGE_URL" \
+            --arg deployment_name "$DEPLOYMENT_NAME" \
+            --arg pipeline_name "pl_copy_orders_to_adls" \
+            --arg deployment_status "Succeeded" \
+            --arg verified_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{
+              schema_version: 1,
+              environment: $environment,
+              ci: {
+                run_id: $ci_run_id,
+                source_sha: $source_sha,
+                artifact_name: $ci_artifact_name
+              },
+              qa: {
+                run_id: $qa_run_id,
+                commit_sha: $qa_commit_sha,
+                resource_group: $resource_group,
+                factory_name: $factory_name,
+                storage_account: $storage_account,
+                storage_url: $storage_url
+              },
+              deployment: {
+                name: $deployment_name,
+                status: $deployment_status
+              },
+              verification: {
+                pipeline_name: $pipeline_name,
+                result: "passed"
+              },
+              verified_at_utc: $verified_at
+            }' > qa-evidence/qa-release-evidence.json
+
+          echo "QA release evidence generated."
+          jq . qa-evidence/qa-release-evidence.json
+
+          
+      - name: Upload QA release evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: filebridge-qa-evidence-${{ github.run_id }}
+          path: qa-evidence/qa-release-evidence.json
+          if-no-files-found: error
+          retention-days: 14
