@@ -1,0 +1,110 @@
+name: FileBridge - ADF CI
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - 'adf/**'
+      - 'build/**'
+      - '.github/workflows/adf-ci.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: filebridge-adf-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-and-export:
+    name: Validate ADF and Export ARM Template
+
+    runs-on: ubuntu-latest
+
+    environment: dev
+
+    permissions:
+      contents: read
+
+    defaults:
+      run:
+        working-directory: build
+
+    env:
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      ADF_NAME: ${{ vars.ADF_NAME }}
+
+      ADF_ROOT: ${{ github.workspace }}/adf
+      ARM_OUTPUT: ../artifacts/ArmTemplate
+
+      FACTORY_ID: /subscriptions/${{ vars.AZURE_SUBSCRIPTION_ID }}/resourceGroups/${{ vars.AZURE_RESOURCE_GROUP }}/providers/Microsoft.DataFactory/factories/${{ vars.ADF_NAME }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20.x
+          cache: npm
+          cache-dependency-path: build/package-lock.json
+
+      - name: Verify build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          : "${AZURE_SUBSCRIPTION_ID:?Missing Azure Subscription ID}"
+          : "${AZURE_RESOURCE_GROUP:?Missing Azure Resource Group}"
+          : "${ADF_NAME:?Missing DEV Data Factory name}"
+
+          test -d "$ADF_ROOT"
+          test -f package.json
+          test -f package-lock.json
+
+          echo "ADF root folder verified."
+          echo "Factory ID configuration verified."
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Validate ADF resources
+        run: |
+          npm run build -- validate \
+            "$ADF_ROOT" \
+            "$FACTORY_ID"
+
+      - name: Export ARM template
+        run: |
+          npm run build -- export \
+            "$ADF_ROOT" \
+            "$FACTORY_ID" \
+            "$ARM_OUTPUT"
+
+      - name: Verify generated ARM templates
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -s "$ARM_OUTPUT/ARMTemplateForFactory.json"
+
+          test -s "$ARM_OUTPUT/ARMTemplateParametersForFactory.json"
+
+          echo "ARM templates generated successfully."
+
+          find "$ARM_OUTPUT" -maxdepth 3 -type f -print | sort
+
+      - name: Upload ARM deployment artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: filebridge-adf-arm-${{ github.sha }}
+          path: artifacts/ArmTemplate/
+          if-no-files-found: error
+          retention-days: 14
