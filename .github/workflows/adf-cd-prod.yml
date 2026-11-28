@@ -60,6 +60,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      
       - name: Validate QA and DEV release evidence
         id: release-evidence
         shell: bash
@@ -80,7 +81,6 @@ jobs:
 
           API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
 
-          # Verify successful DEV CI run.
           CI_JSON=$(curl --fail --silent --show-error \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -94,7 +94,6 @@ jobs:
           [[ "$(echo "$CI_JSON" | jq -r '.status')" == "completed" ]]
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
 
-          # Verify successful QA deployment run.
           QA_JSON=$(curl --fail --silent --show-error \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GH_TOKEN}" \
@@ -107,49 +106,30 @@ jobs:
           [[ "$(echo "$QA_JSON" | jq -r '.head_branch')" == "main" ]]
           [[ "$(echo "$QA_JSON" | jq -r '.conclusion')" == "success" ]]
           [[ "$(echo "$QA_JSON" | jq -r '.status')" == "completed" ]]
+          [[ "$QA_SHA" =~ ^[0-9a-f]{40}$ ]]
 
           git fetch origin main --no-tags
 
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main
           git merge-base --is-ancestor "$QA_SHA" origin/main
 
-          # Verify the QA deployment job succeeded.
           QA_JOBS=$(curl --fail --silent --show-error \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             "${API}/actions/runs/${QA_RUN_ID}/jobs?per_page=100")
 
-          QA_JOB_ID=$(echo "$QA_JOBS" | jq -r '
-            .jobs[]
-            | select(
-                .name == "Promote DEV Artifact to QA"
-                and .conclusion == "success"
-              )
-            | .id
-          ' | head -n 1)
+          QA_JOB_COUNT=$(echo "$QA_JOBS" | jq '
+            [
+              .jobs[]
+              | select(
+                  .name == "Promote DEV Artifact to QA"
+                  and .conclusion == "success"
+                )
+            ] | length
+          ')
 
-          [[ -n "$QA_JOB_ID" ]]
+          [[ "$QA_JOB_COUNT" -eq 1 ]]
 
-          # Verify that QA deployed the same CI run selected for PROD.
-          curl --fail --silent --show-error --location \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            "${API}/actions/jobs/${QA_JOB_ID}/logs" \
-            --output "$RUNNER_TEMP/qa-logs.zip"
-
-          unzip -p "$RUNNER_TEMP/qa-logs.zip" \
-            | tr -d '\r' > "$RUNNER_TEMP/qa-job.log"
-
-          grep -Fq "CI_RUN_ID: ${CI_RUN_ID}" \
-            "$RUNNER_TEMP/qa-job.log"
-
-          grep -Fq "PASS: QA pipeline deployed." \
-            "$RUNNER_TEMP/qa-job.log"
-
-          grep -Fq "PASS: QA storage URL verified." \
-            "$RUNNER_TEMP/qa-job.log"
-
-          # Verify the exact CI artifact still exists.
           ARTIFACT_NAME="filebridge-adf-arm-${SOURCE_SHA}"
 
           ARTIFACTS_JSON=$(curl --fail --silent --show-error \
@@ -164,11 +144,62 @@ jobs:
             ' >/dev/null
 
           echo "PASS: DEV CI run verified."
-          echo "PASS: QA deployment verified."
-          echo "PASS: QA used the same DEV CI run."
-          echo "PASS: Exact ARM artifact is available."
+          echo "PASS: QA workflow succeeded."
+          echo "PASS: QA deployment job succeeded."
+          echo "PASS: Original CI artifact is available."
 
           echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "qa_sha=$QA_SHA" >> "$GITHUB_OUTPUT"
+
+          
+      - name: Download QA release evidence
+        uses: actions/download-artifact@v8
+        with:
+          name: filebridge-qa-evidence-${{ inputs.qa_run_id }}
+          path: qa-evidence
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.qa_run_id }}
+          github-token: ${{ github.token }}
+          
+      - name: Verify QA release evidence
+        shell: bash
+        env:
+          EXPECTED_CI_SHA: ${{ steps.release-evidence.outputs.source_sha }}
+          EXPECTED_QA_SHA: ${{ steps.release-evidence.outputs.qa_sha }}
+        run: |
+          set -euo pipefail
+
+          EVIDENCE="qa-evidence/qa-release-evidence.json"
+
+          test -s "$EVIDENCE"
+
+          jq -e \
+            --arg ci_run_id "$CI_RUN_ID" \
+            --arg ci_sha "$EXPECTED_CI_SHA" \
+            --arg ci_artifact "filebridge-adf-arm-${EXPECTED_CI_SHA}" \
+            --arg qa_run_id "$QA_RUN_ID" \
+            --arg qa_sha "$EXPECTED_QA_SHA" \
+            '
+              .schema_version == 1
+              and .environment == "qa"
+              and .ci.run_id == $ci_run_id
+              and .ci.source_sha == $ci_sha
+              and .ci.artifact_name == $ci_artifact
+              and .qa.run_id == $qa_run_id
+              and .qa.commit_sha == $qa_sha
+              and .qa.resource_group == "rg-filebridge-qa"
+              and .qa.factory_name == "adf-filebridge-qa"
+              and .qa.storage_account == "stfilebridgeqa"
+              and .qa.storage_url == "https://stfilebridgeqa.dfs.core.windows.net/"
+              and .deployment.status == "Succeeded"
+              and .verification.pipeline_name == "pl_copy_orders_to_adls"
+              and .verification.result == "passed"
+            ' "$EVIDENCE" >/dev/null
+
+          echo "PASS: QA evidence matches the selected CI run."
+          echo "PASS: QA deployment and destination verified."
+          echo "PASS: Exact release approved for PROD."
+
 
       - name: Download exact QA-tested DEV CI artifact
         uses: actions/download-artifact@v8
