@@ -1,0 +1,84 @@
+name: FileBridge - Azure OIDC Verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: "Select environment to verify"
+        required: true
+        type: choice
+        options:
+          - dev
+          - qa
+          - prod
+
+permissions:
+  contents: read
+
+jobs:
+  verify-azure-identity:
+    name: Verify ${{ inputs.target_environment }} Azure Identity
+    runs-on: ubuntu-latest
+
+    environment:
+      name: ${{ inputs.target_environment }}
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      EXPECTED_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      EXPECTED_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      EXPECTED_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TARGET_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      TARGET_ADF_NAME: ${{ vars.ADF_NAME }}
+
+    steps:
+      - name: Azure Login using OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify Azure authentication context
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTUAL_CLIENT_ID=$(az account show --query user.name -o tsv)
+          ACTUAL_USER_TYPE=$(az account show --query user.type -o tsv)
+          ACTUAL_TENANT_ID=$(az account show --query tenantId -o tsv)
+          ACTUAL_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+
+          echo "Checking authenticated identity..."
+
+          [[ "$ACTUAL_CLIENT_ID" == "$EXPECTED_CLIENT_ID" ]]
+          [[ "$ACTUAL_USER_TYPE" == "servicePrincipal" ]]
+          [[ "$ACTUAL_TENANT_ID" == "$EXPECTED_TENANT_ID" ]]
+          [[ "$ACTUAL_SUBSCRIPTION_ID" == "$EXPECTED_SUBSCRIPTION_ID" ]]
+
+          echo "PASS: Correct Azure service principal authenticated."
+          echo "PASS: Tenant ID verified."
+          echo "PASS: Subscription ID verified."
+
+      - name: Verify target Data Factory access
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking Data Factory access..."
+
+          FACTORY_ID=$(az resource show \
+            --resource-group "$TARGET_RESOURCE_GROUP" \
+            --name "$TARGET_ADF_NAME" \
+            --resource-type "Microsoft.DataFactory/factories" \
+            --query id \
+            --output tsv)
+
+          test -n "$FACTORY_ID"
+
+          echo "PASS: Data Factory is accessible."
+          echo "Environment: ${{ inputs.target_environment }}"
+          echo "Factory Resource ID: $FACTORY_ID"
