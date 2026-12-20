@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 250" font-family="Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+
+  <rect width="920" height="250" fill="#ffffff"/>
+  <text x="460" y="30" text-anchor="middle" font-size="18" font-weight="700" fill="#1f2328">pl_copy_orders_to_adls — parameterized Copy pipeline</text>
+  <text x="460" y="50" text-anchor="middle" font-size="11" fill="#57606a">Deployed identically to DEV · QA · PROD through the CI/CD chain</text>
+
+  <!-- HTTP source -->
+  <rect x="40" y="70" width="230" height="120" rx="10" fill="#f6f8fa" stroke="#8957e5" stroke-width="2"/>
+  <text x="155" y="95" text-anchor="middle" font-size="14" font-weight="700" fill="#8250df">HTTP source</text>
+  <text x="155" y="116" text-anchor="middle" font-size="10" fill="#57606a" font-family="Consolas, monospace">ls_http_orders_source</text>
+  <text x="155" y="134" text-anchor="middle" font-size="10" fill="#57606a" font-family="Consolas, monospace">ds_orders_http_csv</text>
+  <text x="155" y="154" text-anchor="middle" font-size="11" fill="#24292f">orders.csv (sample-data/)</text>
+  <text x="155" y="174" text-anchor="middle" font-size="10" fill="#57606a">GET request · delimited text</text>
+
+  <!-- ADF pipeline -->
+  <rect x="345" y="70" width="230" height="120" rx="10" fill="#dafbe1" stroke="#2da44e" stroke-width="2"/>
+  <text x="460" y="95" text-anchor="middle" font-size="14" font-weight="700" fill="#116329">ADF pipeline</text>
+  <text x="460" y="116" text-anchor="middle" font-size="10" fill="#116329" font-family="Consolas, monospace">pl_copy_orders_to_adls</text>
+  <text x="460" y="136" text-anchor="middle" font-size="11" fill="#24292f">Copy activity</text>
+  <text x="460" y="154" text-anchor="middle" font-size="11" fill="#57606a">TabularTranslator</text>
+  <text x="460" y="172" text-anchor="middle" font-size="10" fill="#57606a">type conversion · quoteAll text</text>
+
+  <!-- ADLS Gen2 sink -->
+  <rect x="650" y="70" width="230" height="120" rx="10" fill="#f0f7ff" stroke="#0078d4" stroke-width="2"/>
+  <text x="765" y="95" text-anchor="middle" font-size="14" font-weight="700" fill="#0a58ca">ADLS Gen2 landing</text>
+  <text x="765" y="116" text-anchor="middle" font-size="10" fill="#57606a" font-family="Consolas, monospace">ls_adls_gen2_landing</text>
+  <text x="765" y="134" text-anchor="middle" font-size="10" fill="#57606a" font-family="Consolas, monospace">ds_orders_adls_csv</text>
+  <text x="765" y="154" text-anchor="middle" font-size="11" fill="#24292f">landing / orders / orders.csv</text>
+  <text x="765" y="174" text-anchor="middle" font-size="10" fill="#57606a">per-environment storage account</text>
+
+  <!-- Arrows -->
+  <line x1="274" y1="130" x2="341" y2="130" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="307" y="122" text-anchor="middle" font-size="10" fill="#57606a">read</text>
+  <line x1="579" y1="130" x2="646" y2="130" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text x="612" y="122" text-anchor="middle" font-size="10" fill="#57606a">write</text>
+
+  <!-- Parameters note -->
+  <text x="460" y="225" text-anchor="middle" font-size="11" fill="#57606a">Parameters: p_sourceFileName (orders.csv) · p_targetContainer (landing) · p_targetDirectory (orders) · p_targetFileName (orders.csv)</text>
+</svg>

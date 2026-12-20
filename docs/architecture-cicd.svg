@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 620" font-family="Segoe UI, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#57606a"/>
+    </marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d1242f"/>
+    </marker>
+  </defs>
+
+  <rect width="980" height="620" fill="#ffffff"/>
+  <text x="490" y="30" text-anchor="middle" font-size="20" font-weight="700" fill="#1f2328">FileBridge — Azure Data Factory Multi-Environment CI/CD</text>
+  <text x="490" y="52" text-anchor="middle" font-size="12" fill="#57606a">One SHA-pinned ARM artifact — validated once in CI, deployed unchanged through DEV → QA → PROD</text>
+
+  <!-- GitHub panel -->
+  <rect x="30" y="80" width="250" height="440" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="155" y="103" text-anchor="middle" font-size="13" font-weight="700" fill="#24292f">GitHub repository</text>
+
+  <rect x="50" y="140" width="210" height="64" rx="8" fill="#ffffff" stroke="#8957e5" stroke-width="2"/>
+  <text x="155" y="164" text-anchor="middle" font-size="14" font-weight="700" fill="#8250df">develop</text>
+  <text x="155" y="182" text-anchor="middle" font-size="10" fill="#57606a">ADF source in adf/ + build/</text>
+  <text x="155" y="196" text-anchor="middle" font-size="10" fill="#57606a">pushes trigger ADF CI</text>
+
+  <rect x="50" y="430" width="210" height="64" rx="8" fill="#ffffff" stroke="#8957e5" stroke-width="2"/>
+  <text x="155" y="454" text-anchor="middle" font-size="14" font-weight="700" fill="#8250df">main</text>
+  <text x="155" y="472" text-anchor="middle" font-size="10" fill="#57606a">release history — QA and PROD</text>
+  <text x="155" y="486" text-anchor="middle" font-size="10" fill="#57606a">promotions dispatch from here</text>
+
+  <!-- GitHub Actions panel -->
+  <rect x="330" y="80" width="330" height="440" rx="10" fill="#ffffff" stroke="#d4a72c" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="495" y="103" text-anchor="middle" font-size="13" font-weight="700" fill="#7d4e07">GitHub Actions</text>
+
+  <!-- Connectors (drawn first so pills/boxes overlay them) -->
+  <line x1="260" y1="172" x2="344" y2="148" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="495" y1="174" x2="495" y2="206" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="495" y1="266" x2="495" y2="298" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="495" y1="358" x2="495" y2="390" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="260" y1="462" x2="344" y2="331" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="260" y1="478" x2="344" y2="423" stroke="#57606a" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="640" y1="237" x2="718" y2="175" stroke="#2da44e" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="640" y1="329" x2="718" y2="307" stroke="#fb8500" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="640" y1="421" x2="718" y2="439" stroke="#d1242f" stroke-width="1.5" marker-end="url(#arr)"/>
+
+  <!-- Stage 1: CI -->
+  <rect x="350" y="116" width="290" height="58" rx="8" fill="#dafbe1" stroke="#2da44e" stroke-width="2"/>
+  <text x="495" y="139" text-anchor="middle" font-size="14" font-weight="700" fill="#116329">1 · ADF CI (develop)</text>
+  <text x="495" y="158" text-anchor="middle" font-size="11" fill="#116329">validate resources · export ARM template</text>
+
+  <rect x="372" y="182" width="246" height="18" rx="9" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="495" y="195" text-anchor="middle" font-size="9" fill="#57606a">ARM artifact: filebridge-adf-arm-&lt;SHA&gt;</text>
+
+  <!-- Stage 2: CD DEV -->
+  <rect x="350" y="208" width="290" height="58" rx="8" fill="#dafbe1" stroke="#2da44e" stroke-width="2"/>
+  <text x="495" y="231" text-anchor="middle" font-size="14" font-weight="700" fill="#116329">2 · ADF CD DEV (auto)</text>
+  <text x="495" y="250" text-anchor="middle" font-size="11" fill="#116329">OIDC login · validate · deploy · verify</text>
+
+  <rect x="382" y="274" width="226" height="18" rx="9" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="495" y="287" text-anchor="middle" font-size="9" fill="#57606a">merge develop ▸ main</text>
+
+  <!-- Stage 3: CD QA -->
+  <rect x="350" y="300" width="290" height="58" rx="8" fill="#fff1e5" stroke="#fb8500" stroke-width="2"/>
+  <text x="495" y="323" text-anchor="middle" font-size="14" font-weight="700" fill="#95480a">3 · ADF CD QA (gated)</text>
+  <text x="495" y="342" text-anchor="middle" font-size="11" fill="#95480a">promote exact DEV artifact · manual dispatch</text>
+
+  <rect x="372" y="366" width="246" height="18" rx="9" fill="#fff1e5" stroke="#fb8500"/>
+  <text x="495" y="379" text-anchor="middle" font-size="9" fill="#95480a">QA evidence: qa-release-evidence.json</text>
+
+  <!-- Stage 4: CD PROD -->
+  <rect x="350" y="392" width="290" height="58" rx="8" fill="#ffebe9" stroke="#d1242f" stroke-width="2"/>
+  <text x="495" y="415" text-anchor="middle" font-size="14" font-weight="700" fill="#a40e26">4 · ADF CD PROD (evidence)</text>
+  <text x="495" y="434" text-anchor="middle" font-size="11" fill="#a40e26">verify CI + QA + evidence · then deploy</text>
+
+  <!-- Azure panel -->
+  <rect x="700" y="80" width="250" height="440" rx="10" fill="#f0f7ff" stroke="#0078d4"/>
+  <text x="825" y="103" text-anchor="middle" font-size="13" font-weight="700" fill="#0a58ca">Azure (per environment)</text>
+
+  <rect x="720" y="130" width="210" height="86" rx="8" fill="#ffffff" stroke="#2da44e" stroke-width="2"/>
+  <text x="825" y="153" text-anchor="middle" font-size="14" font-weight="700" fill="#116329">DEV</text>
+  <text x="825" y="172" text-anchor="middle" font-size="10" fill="#57606a">Data Factory (adf-filebridge-dev)</text>
+  <text x="825" y="189" text-anchor="middle" font-size="10" fill="#57606a">ADLS Gen2 · landing/orders/</text>
+
+  <rect x="720" y="262" width="210" height="86" rx="8" fill="#ffffff" stroke="#fb8500" stroke-width="2"/>
+  <text x="825" y="285" text-anchor="middle" font-size="14" font-weight="700" fill="#95480a">QA</text>
+  <text x="825" y="304" text-anchor="middle" font-size="10" fill="#57606a">Data Factory (adf-filebridge-qa)</text>
+  <text x="825" y="321" text-anchor="middle" font-size="10" fill="#57606a">ADLS Gen2 · landing/orders/</text>
+
+  <rect x="720" y="394" width="210" height="86" rx="8" fill="#ffffff" stroke="#d1242f" stroke-width="2"/>
+  <text x="825" y="417" text-anchor="middle" font-size="14" font-weight="700" fill="#a40e26">PROD</text>
+  <text x="825" y="436" text-anchor="middle" font-size="10" fill="#57606a">Data Factory (adf-filebridge-prod)</text>
+  <text x="825" y="453" text-anchor="middle" font-size="10" fill="#57606a">ADLS Gen2 · landing/orders/</text>
+
+  <!-- Evidence link between QA and PROD -->
+  <line x1="825" y1="350" x2="825" y2="392" stroke="#d1242f" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrRed)"/>
+  <text x="832" y="374" font-size="9" fill="#a40e26">evidence</text>
+
+  <!-- Legend -->
+  <rect x="215" y="548" width="12" height="12" rx="3" fill="#dafbe1" stroke="#2da44e"/>
+  <text x="233" y="558" font-size="11" fill="#57606a">Automated</text>
+  <rect x="325" y="548" width="12" height="12" rx="3" fill="#fff1e5" stroke="#fb8500"/>
+  <text x="343" y="558" font-size="11" fill="#57606a">Manual · gated</text>
+  <rect x="455" y="548" width="12" height="12" rx="3" fill="#ffebe9" stroke="#d1242f"/>
+  <text x="473" y="558" font-size="11" fill="#57606a">Release · evidence-verified</text>
+  <rect x="660" y="548" width="18" height="12" rx="6" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="684" y="558" font-size="11" fill="#57606a">SHA-pinned artifact</text>
+
+  <text x="490" y="592" text-anchor="middle" font-size="11" fill="#57606a">PROD re-verifies the entire chain — CI run, QA run, evidence artifact, commit ancestry — against the GitHub API before any deployment.</text>
+</svg>
